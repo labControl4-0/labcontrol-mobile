@@ -1,9 +1,9 @@
-// O que o mapa desenha. Converte posição atual, máquinas e ocorrências em
-// pontos simples (cor, rótulo, detalhe), iguais para Android/iOS e Web.
+// O que o mapa desenha. Converte posição atual, plantas, máquinas e ocorrências
+// em pontos simples (cor, rótulo, detalhe), iguais para Android/iOS e Web.
 import { formatAccuracy, formatCoordinates, formatDistance, type Coordinates } from "./distance";
-import type { LocatedMachine } from "./machineGeo";
+import type { LocatedMachine, LocatedPlant } from "./machineGeo";
 
-export type MapPointKind = "me" | "machine" | "sample" | "occurrence";
+export type MapPointKind = "me" | "plant" | "machine" | "occurrence";
 
 export type MapPoint = Coordinates & {
   id: string;
@@ -41,15 +41,15 @@ export const STATUS_LABEL: Record<string, string> = {
 
 export const MAP_COLORS = {
   me: "#2563EB",
+  plant: "#0F766E",
   occurrence: "#7C3AED",
   /** Máquina sem status conhecido: vermelho, como os pontos salvos do material de referência. */
   machine: "#DC2626",
 } as const;
 
 export const SOURCE_LABEL = {
-  api: "Posição cadastrada na API",
   device: "Posição fixada neste aparelho",
-  sample: "Máquina de exemplo (dados fictícios)",
+  plant: "Posição da planta (cadastrada na API)",
 } as const;
 
 /** Círculos de precisão maiores que isso poluem o mapa e não ajudam. */
@@ -83,11 +83,30 @@ export function machinePoint(machine: LocatedMachine): MapPoint {
 
   return {
     id: `machine:${machine.id}`,
-    kind: machine.source === "sample" ? "sample" : "machine",
+    kind: "machine",
     latitude: machine.latitude,
     longitude: machine.longitude,
     color: STATUS_COLOR[status] ?? MAP_COLORS.machine,
-    label: machine.source === "sample" ? `${machine.name} (exemplo)` : machine.name,
+    label: machine.name,
+    detail: lines.join("\n"),
+    radiusMeters: null,
+  };
+}
+
+export function plantPoint(plant: LocatedPlant): MapPoint {
+  const lines = [
+    plant.machineCount === 1 ? "1 máquina" : `${plant.machineCount} máquinas`,
+    plant.distanceMeters !== null ? `${formatDistance(plant.distanceMeters)} de você (linha reta)` : null,
+    "Posição cadastrada na API",
+  ].filter(Boolean);
+
+  return {
+    id: `plant:${plant.id}`,
+    kind: "plant",
+    latitude: plant.latitude,
+    longitude: plant.longitude,
+    color: MAP_COLORS.plant,
+    label: plant.name,
     detail: lines.join("\n"),
     radiusMeters: null,
   };
@@ -112,11 +131,15 @@ export function occurrencePoint(input: Coordinates & {
 
 export function buildMapPoints(input: {
   here: HerePosition | null;
+  plants?: LocatedPlant[];
   machines: LocatedMachine[];
   extra?: MapPoint[];
 }): MapPoint[] {
   return [
-    ...input.machines.map(machinePoint),
+    ...(input.plants ?? []).map(plantPoint),
+    // Máquinas na posição da planta já estão no marcador da planta; desenhar
+    // cada uma empilharia vários marcadores no mesmo ponto.
+    ...input.machines.filter((m) => m.source !== "plant").map(machinePoint),
     ...(input.extra ?? []),
     // Por último, para ficar por cima dos outros marcadores.
     ...(input.here ? [herePoint(input.here)] : []),

@@ -2,16 +2,16 @@
 //
 // Fluxo do material "Expo e Java: Geolocalização e Mapas" adaptado ao LabControl:
 //   Minha localização  -> expo-location (posição do usuário, marcador azul)
-//   Carregar máquinas  -> API (com cache offline) + posições fixadas no aparelho
-//   Fixar aqui         -> grava a posição de uma máquina (ação explícita)
+//   Carregar máquinas  -> plantas e máquinas da API (com cache offline)
+//   Fixar planta aqui  -> grava a posição da planta na API (vale em qualquer aparelho)
+//   Fixar aqui         -> grava a posição exata de uma máquina no aparelho
 //   Distância          -> Haversine, em linha reta
-// Máquinas de exemplo (fictícias) podem ser ligadas para demonstrar sem backend.
+// Nada é fictício: toda posição vem da API ou de uma leitura feita no aparelho.
 import React, { useCallback, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TouchableOpacity,
   View,
@@ -41,11 +41,12 @@ import {
 import {
   buildMachineGeoView,
   nearestMachine,
-  type CatalogEntry,
   type CatalogMachine,
+  type CatalogPlant,
   type LocatedMachine,
   type PinnedLocation,
   type UnlocatedMachine,
+  type UnlocatedPlant,
 } from "../../../lib/geo/machineGeo";
 import {
   buildMapPoints,
@@ -55,17 +56,21 @@ import {
   STATUS_LABEL,
   type MapFocus,
 } from "../../../lib/geo/mapPoints";
-import { buildSampleMachines, DEFAULT_SAMPLE_ANCHOR } from "../../../lib/geo/sampleMachines";
+import { updatePlantLocation } from "../../../lib/plants";
 import { ApiError } from "../../../services/api";
 import { getMachinesByPlantCached, getPlantsCached } from "../../../services/catalogService";
 
 /** Abaixo disso a posição serve para fixar uma máquina sem aviso. */
 const GOOD_ACCURACY_M = 50;
 
+/**
+ * A posição da planta fica gravada na API e é usada em qualquer aparelho.
+ * Acima disso a leitura é imprecisa demais para ser gravada.
+ */
+const MAX_PLANT_ACCURACY_M = 100;
+
 const param = (value: string | string[] | undefined) =>
   (Array.isArray(value) ? value[0] : value) ?? "";
-
-type PlantSummary = { id: string; name?: string };
 
 function errorMessage(error: unknown, fallback: string) {
   if (error instanceof LocationError || error instanceof ApiError) return error.message;
@@ -75,6 +80,7 @@ function errorMessage(error: unknown, fallback: string) {
 function Legend() {
   const items = [
     { label: "Você", color: MAP_COLORS.me },
+    { label: "Planta", color: MAP_COLORS.plant },
     { label: "Ativo", color: STATUS_COLOR.active },
     { label: "Atenção", color: STATUS_COLOR.warning },
     { label: "Erro", color: STATUS_COLOR.error },
@@ -94,9 +100,8 @@ function Legend() {
 }
 
 const SOURCE_CHIP: Record<LocatedMachine["source"], { text: string; color: string }> = {
-  api: { text: "API", color: "#2563EB" },
-  device: { text: "Fixada aqui", color: "#0F766E" },
-  sample: { text: "Exemplo", color: "#7C3AED" },
+  device: { text: "Fixada aqui", color: "#2563EB" },
+  plant: { text: "Posição da planta", color: MAP_COLORS.plant },
 };
 
 export default function MachineMapScreen() {
@@ -124,22 +129,18 @@ export default function MachineMapScreen() {
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
 
-  const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
+  const [plants, setPlants] = useState<CatalogPlant[]>([]);
+  const [machines, setMachines] = useState<CatalogMachine[]>([]);
   const [pinned, setPinned] = useState<PinnedLocation[]>([]);
   const [loadingMachines, setLoadingMachines] = useState(true);
   const [machinesError, setMachinesError] = useState<string | null>(null);
   const [offlineSince, setOfflineSince] = useState<string | null>(null);
 
-  const [showSamples, setShowSamples] = useState(true);
-  // As máquinas de exemplo ficam ao redor da primeira posição obtida (ou do
-  // ponto fictício do material), e não se movem quando o usuário anda.
-  const [sampleAnchor, setSampleAnchor] = useState<Coordinates>(DEFAULT_SAMPLE_ANCHOR);
-  const [anchoredOnUser, setAnchoredOnUser] = useState(false);
-
   const [focus, setFocus] = useState<MapFocus | null>(() =>
     occurrenceFocus ? { ...occurrenceFocus, zoom: 17, key: 1 } : null
   );
   const [busyMachineId, setBusyMachineId] = useState<string | null>(null);
+  const [busyPlantId, setBusyPlantId] = useState<string | null>(null);
 
   const focusOn = useCallback((c: Coordinates, zoom = 17) => {
     setFocus((current) => ({ latitude: c.latitude, longitude: c.longitude, zoom, key: (current?.key ?? 0) + 1 }));
@@ -161,16 +162,17 @@ export default function MachineMapScreen() {
       const cachedDates: string[] = [];
       const plantsResult = await getPlantsCached();
       if (plantsResult.source === "cache" && plantsResult.cachedAt) cachedDates.push(plantsResult.cachedAt);
-      const plants = plantsResult.data as PlantSummary[];
+      const plantList: CatalogPlant[] = plantsResult.data;
 
       const groups = await Promise.all(
-        plants.map(async (plant) => {
+        plantList.map(async (plant) => {
           try {
             const result = await getMachinesByPlantCached(plant.id);
             if (result.source === "cache" && result.cachedAt) cachedDates.push(result.cachedAt);
+            // A rota já é da planta: garante o vínculo mesmo se o campo faltar.
             return (result.data as unknown as CatalogMachine[]).map((machine) => ({
-              machine,
-              plantName: plant.name ?? null,
+              ...machine,
+              plantId: machine.plantId ?? plant.id,
             }));
           } catch (error) {
             if (error instanceof ApiError && error.code === "unauthorized") throw error;
@@ -179,10 +181,12 @@ export default function MachineMapScreen() {
         })
       );
 
-      setCatalog(groups.flat());
+      setPlants(plantList);
+      setMachines(groups.flat());
       setOfflineSince(cachedDates.length > 0 ? cachedDates.sort()[0] : null);
     } catch (error) {
-      setCatalog([]);
+      setPlants([]);
+      setMachines([]);
       setMachinesError(
         errorMessage(error, "Não foi possível carregar as máquinas do servidor.")
       );
@@ -204,10 +208,6 @@ export default function MachineMapScreen() {
     try {
       const position = await getCurrentPosition();
       setHere(position);
-      if (!anchoredOnUser) {
-        setSampleAnchor(position);
-        setAnchoredOnUser(true);
-      }
       return position;
     } catch (error) {
       setLocationError(errorMessage(error, "Não foi possível obter a localização."));
@@ -215,7 +215,7 @@ export default function MachineMapScreen() {
     } finally {
       setLocating(false);
     }
-  }, [locating, anchoredOnUser]);
+  }, [locating]);
 
   const handleLocateMe = async () => {
     const position = await locateMe();
@@ -263,6 +263,48 @@ export default function MachineMapScreen() {
     }
   };
 
+  const pinPlantHere = async (plant: UnlocatedPlant) => {
+    setBusyPlantId(plant.id);
+    try {
+      // Sempre uma leitura nova: o usuário precisa estar na planta agora.
+      const position = await locateMe();
+      if (!position) return;
+
+      if (position.accuracy !== null && position.accuracy > MAX_PLANT_ACCURACY_M) {
+        Toast.show({
+          type: "error",
+          text1: "Precisão baixa demais",
+          text2: `A leitura tem ${formatAccuracy(position.accuracy)}. A posição da planta fica salva no servidor; tente de novo em local aberto.`,
+        });
+        return;
+      }
+
+      await updatePlantLocation(plant.id, {
+        latitude: position.latitude,
+        longitude: position.longitude,
+      });
+      focusOn(position);
+      Toast.show({
+        type: "success",
+        text1: `Posição de ${plant.name} salva no servidor`,
+        text2: `Precisão ${formatAccuracy(position.accuracy)}.`,
+      });
+      // Busca de novo para atualizar a lista e o cache offline das plantas.
+      await loadMachines();
+    } catch (error) {
+      const notFound = error instanceof ApiError && error.status === 404;
+      Toast.show({
+        type: "error",
+        text1: "Não foi possível salvar a posição da planta",
+        text2: notFound
+          ? "Só o dono da planta pode definir a posição dela."
+          : errorMessage(error, "Verifique a conexão e tente novamente."),
+      });
+    } finally {
+      setBusyPlantId(null);
+    }
+  };
+
   const unpin = async (machine: LocatedMachine) => {
     if (!userId) return;
     setBusyMachineId(machine.id);
@@ -279,23 +321,19 @@ export default function MachineMapScreen() {
 
   const view = useMemo(
     () =>
-      buildMachineGeoView({
-        catalog,
-        pinned,
-        samples: showSamples ? buildSampleMachines(sampleAnchor) : [],
-        here,
-      }),
-    [catalog, pinned, showSamples, sampleAnchor, here]
+      buildMachineGeoView({ plants, machines, pinned, here }),
+    [plants, machines, pinned, here]
   );
 
   const points = useMemo(
     () =>
       buildMapPoints({
         here,
+        plants: view.plants,
         machines: view.located,
         extra: occurrenceFocus ? [occurrencePoint(occurrenceFocus)] : [],
       }),
-    [here, view.located, occurrenceFocus]
+    [here, view.plants, view.located, occurrenceFocus]
   );
 
   const nearest = nearestMachine(view);
@@ -374,23 +412,6 @@ export default function MachineMapScreen() {
           </Text>
         </View>
 
-        {/* ─── Exemplos ──────────────────────────────────────────────────── */}
-        <View style={[styles.card, styles.row]}>
-          <View style={styles.flex}>
-            <Text style={styles.rowTitle}>Mostrar máquinas de exemplo</Text>
-            <Text style={styles.muted}>
-              5 máquinas fictícias{" "}
-              {anchoredOnUser ? "ao redor da sua primeira posição" : "num ponto de demonstração"}.
-              Não são enviadas ao servidor.
-            </Text>
-          </View>
-          <Switch
-            value={showSamples}
-            onValueChange={setShowSamples}
-            accessibilityLabel="Mostrar máquinas de exemplo"
-          />
-        </View>
-
         {nearest ? (
           <View style={styles.infoBox}>
             <Ionicons name="navigate" size={16} color="#2563EB" />
@@ -450,7 +471,7 @@ export default function MachineMapScreen() {
                     <Text style={styles.distance}>
                       {machine.distanceMeters !== null ? formatDistance(machine.distanceMeters) : "—"}
                     </Text>
-                    {machine.source !== "sample" && machine.sectorId ? (
+                    {machine.sectorId ? (
                       <TouchableOpacity
                         onPress={() =>
                           router.push({
@@ -476,15 +497,58 @@ export default function MachineMapScreen() {
           </View>
         )}
 
+        {/* ─── Plantas sem posição ───────────────────────────────────────── */}
+        {!loadingMachines && !machinesError && view.unlocatedPlants.length > 0 ? (
+          <>
+            <Text style={styles.sectionTitle}>
+              Plantas sem localização ({view.unlocatedPlants.length})
+            </Text>
+            <Text style={styles.muted}>
+              Na planta, toque em “Fixar planta aqui”. A posição fica salva no servidor,
+              vale em qualquer aparelho, e as máquinas dela aparecem no mapa.
+            </Text>
+            <View style={[styles.list, styles.mtSmall]}>
+              {view.unlocatedPlants.map((plant) => {
+                const busy = busyPlantId === plant.id;
+                return (
+                  <View key={plant.id} style={styles.machineRow}>
+                    <Ionicons name="business-outline" size={18} color={MAP_COLORS.plant} />
+                    <View style={styles.flex}>
+                      <Text style={styles.machineName}>{plant.name}</Text>
+                      <Text style={styles.muted}>
+                        {plant.machineCount === 1 ? "1 máquina" : `${plant.machineCount} máquinas`}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      style={[styles.pinButton, (busy || locating) && styles.buttonDisabled]}
+                      onPress={() => void pinPlantHere(plant)}
+                      disabled={busy || locating}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Fixar a planta ${plant.name} na minha posição`}
+                    >
+                      {busy ? (
+                        <ActivityIndicator size="small" color="#2563EB" />
+                      ) : (
+                        <Ionicons name="pin" size={15} color="#2563EB" />
+                      )}
+                      <Text style={styles.pinText}>Fixar planta aqui</Text>
+                    </TouchableOpacity>
+                  </View>
+                );
+              })}
+            </View>
+          </>
+        ) : null}
+
         {/* ─── Máquinas sem posição ──────────────────────────────────────── */}
-        <Text style={styles.sectionTitle}>Sem localização ({view.unlocated.length})</Text>
+        <Text style={styles.sectionTitle}>Máquinas sem localização ({view.unlocated.length})</Text>
         {loadingMachines ? (
           <ActivityIndicator color="#2563EB" style={styles.loading} />
         ) : machinesError ? (
           <View style={styles.card}>
             <Text style={styles.errorText}>{machinesError}</Text>
             <Text style={styles.muted}>
-              O mapa e as máquinas de exemplo continuam funcionando.
+              O mapa e a sua localização continuam funcionando.
             </Text>
             <TouchableOpacity onPress={() => void loadMachines()} accessibilityRole="button">
               <Text style={styles.link}>Tentar novamente</Text>
@@ -492,14 +556,15 @@ export default function MachineMapScreen() {
           </View>
         ) : view.unlocated.length === 0 ? (
           <Text style={styles.empty}>
-            {catalog.length === 0
+            {machines.length === 0
               ? "Nenhuma máquina cadastrada no servidor."
               : "Todas as máquinas têm posição."}
           </Text>
         ) : (
           <>
             <Text style={styles.muted}>
-              Vá até a máquina e toque em “Fixar aqui” para registrar onde ela está.
+              Fixe a posição da planta acima ou, junto da máquina, toque em “Fixar aqui”
+              para guardar a posição exata dela neste aparelho.
             </Text>
             <View style={[styles.list, styles.mtSmall]}>
               {view.unlocated.map((machine) => {
@@ -555,7 +620,6 @@ const styles = StyleSheet.create({
   legendDot: { width: 10, height: 10, borderRadius: 5, borderWidth: 1, borderColor: "#FFFFFF" },
   legendText: { fontSize: 11, color: "#6B7280" },
   card: { backgroundColor: "#FFFFFF", borderRadius: 18, padding: 16, marginBottom: 14, gap: 6 },
-  row: { flexDirection: "row", alignItems: "center", gap: 12 },
   cardLabel: { fontSize: 11, fontWeight: "700", color: "#6B7280", letterSpacing: 0.6 },
   coords: { fontSize: 16, fontWeight: "700", color: "#111827" },
   muted: { fontSize: 12, color: "#6B7280", lineHeight: 17 },
@@ -573,7 +637,6 @@ const styles = StyleSheet.create({
   },
   primaryButtonText: { color: "#FFFFFF", fontWeight: "700", fontSize: 14 },
   buttonDisabled: { opacity: 0.6 },
-  rowTitle: { fontSize: 14, fontWeight: "700", color: "#111827", marginBottom: 2 },
   infoBox: {
     flexDirection: "row",
     alignItems: "center",

@@ -10,40 +10,63 @@ import { buildMachineGeoView } from "../lib/geo/machineGeo";
 import {
   buildMapPoints,
   herePoint,
+  machinePoint,
   MAP_COLORS,
   occurrencePoint,
   STATUS_COLOR,
   type MapData,
 } from "../lib/geo/mapPoints";
-import { buildSampleMachines } from "../lib/geo/sampleMachines";
 
 const HERE = { latitude: -23.5003, longitude: -47.4582, accuracy: 8 };
 
 describe("pontos do mapa", () => {
   const view = buildMachineGeoView({
-    catalog: [{ machine: { id: "m-1", name: "Torno", status: "desconhecido", latitude: -23.5, longitude: -47.45 }, plantName: "Lab A" }],
-    pinned: [],
-    samples: buildSampleMachines(HERE),
+    plants: [{ id: "p-1", name: "Lab A", latitude: -23.5, longitude: -47.45 }],
+    machines: [
+      // Na posição da planta: representada pelo marcador da planta.
+      { id: "m-1", name: "Torno", status: "desconhecido", plantId: "p-1" },
+      // Fixada no aparelho: tem marcador próprio.
+      { id: "m-2", name: "Fresadora", status: "warning", plantId: "p-1" },
+    ],
+    pinned: [
+      {
+        machineId: "m-2",
+        machineName: "Fresadora",
+        plantId: "p-1",
+        latitude: -23.501,
+        longitude: -47.451,
+        accuracy: 5,
+        capturedAt: "2026-11-16T13:00:00.000Z",
+      },
+    ],
     here: HERE,
   });
-  const points = buildMapPoints({ here: HERE, machines: view.located });
+  const points = buildMapPoints({ here: HERE, plants: view.plants, machines: view.located });
 
-  it("tem um ponto por máquina e a posição atual por último (por cima)", () => {
-    expect(points).toHaveLength(view.located.length + 1);
-    expect(points[points.length - 1]).toMatchObject({ id: "me", kind: "me", color: MAP_COLORS.me });
+  it("tem um ponto por planta, um por máquina fixada e a posição atual por último (por cima)", () => {
+    expect(points.map((p) => p.id)).toEqual(["plant:p-1", "machine:m-2", "me"]);
+    expect(points[points.length - 1]).toMatchObject({ kind: "me", color: MAP_COLORS.me });
+  });
+
+  it("marca a planta com a contagem de máquinas e a distância", () => {
+    const plant = points.find((p) => p.id === "plant:p-1")!;
+    expect(plant).toMatchObject({ kind: "plant", color: MAP_COLORS.plant, label: "Lab A" });
+    expect(plant.detail).toMatch(/^2 máquinas\n/);
+    expect(plant.detail).toMatch(/de você \(linha reta\)/);
+    expect(plant.detail).toMatch(/cadastrada na API/);
   });
 
   it("colore pelo status e usa vermelho para status desconhecido", () => {
-    const torno = points.find((p) => p.id === "machine:m-1")!;
+    const torno = machinePoint(view.located.find((m) => m.id === "m-1")!);
     expect(torno.color).toBe(MAP_COLORS.machine);
-    expect(torno.kind).toBe("machine");
+    expect(torno.detail).toMatch(/Posição da planta/);
 
-    const fresadora = points.find((p) => p.id === "machine:demo-fresadora")!;
+    const fresadora = points.find((p) => p.id === "machine:m-2")!;
     expect(fresadora.color).toBe(STATUS_COLOR.warning);
-    expect(fresadora.kind).toBe("sample");
-    expect(fresadora.label).toBe("Fresadora Universal (exemplo)");
+    expect(fresadora.kind).toBe("machine");
+    expect(fresadora.label).toBe("Fresadora");
     expect(fresadora.detail).toMatch(/de você \(linha reta\)/);
-    expect(fresadora.detail).toMatch(/dados fictícios/);
+    expect(fresadora.detail).toMatch(/fixada neste aparelho/);
   });
 
   it("mostra círculo de precisão só quando faz sentido", () => {
