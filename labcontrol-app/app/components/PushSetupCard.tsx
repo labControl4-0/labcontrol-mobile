@@ -6,19 +6,18 @@ import { Ionicons } from "@expo/vector-icons";
 import { useFocusEffect } from "expo-router";
 import Toast from "react-native-toast-message";
 
-import { sendLocalTestNotification, type PermissionState } from "../../lib/push/notifications";
+import {
+  permissionLabel,
+  sendLocalTestNotification,
+  type PermissionState,
+} from "../../lib/push/notifications";
 import {
   getPushStatus,
   setupPushNotifications,
   type PushSetupResult,
 } from "../../services/pushRegistration";
 
-const PERMISSION_LABEL: Record<PermissionState["status"], string> = {
-  granted: "Permitidas",
-  denied: "Bloqueadas",
-  undetermined: "Ainda não autorizadas",
-  unsupported: "Não suportadas neste ambiente",
-};
+const SETTINGS_HINT = "Você também pode permitir em Configurações > Apps > LabControl > Notificações.";
 
 function describe(result: PushSetupResult): { text: string; tone: "ok" | "warn" | "error" } {
   switch (result.status) {
@@ -36,6 +35,8 @@ function describe(result: PushSetupResult): { text: string; tone: "ok" | "warn" 
       };
     case "permission_pending":
       return { text: "Toque em Ativar notificações para autorizar.", tone: "warn" };
+    case "permission_error":
+      return { text: `${result.message} ${SETTINGS_HINT}`, tone: "error" };
     case "server_unavailable":
       return { text: `Token gerado, mas não registrado: ${result.message}`, tone: "warn" };
     case "no_session":
@@ -87,6 +88,9 @@ export function PushSetupCard() {
 
   const blocked = permission?.status === "denied" && !permission.canAskAgain;
   const unsupported = permission?.status === "unsupported";
+  // Negada (mas ainda pode pedir) ou erro: além de tentar de novo, oferece as configurações.
+  const offerSettings =
+    !blocked && (permission?.status === "denied" || permission?.status === "error");
 
   return (
     <View style={styles.card}>
@@ -96,7 +100,7 @@ export function PushSetupCard() {
       </View>
 
       <Text style={styles.line}>
-        Situação: {permission ? PERMISSION_LABEL[permission.status] : "verificando..."}
+        Situação: {permission ? permissionLabel(permission) : "verificando..."}
       </Text>
       <Text style={styles.line}>Push token: {maskedToken ?? "ainda não registrado"}</Text>
 
@@ -133,6 +137,16 @@ export function PushSetupCard() {
           </TouchableOpacity>
         </View>
       )}
+
+      {offerSettings ? (
+        <TouchableOpacity
+          onPress={() => void Linking.openSettings()}
+          accessibilityRole="link"
+          style={styles.settingsLink}
+        >
+          <Text style={styles.link}>Permitir nas configurações do aparelho</Text>
+        </TouchableOpacity>
+      ) : null}
     </View>
   );
 }
@@ -158,4 +172,6 @@ const styles = StyleSheet.create({
   buttonText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
   secondary: { backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#0B1738" },
   secondaryText: { color: "#0B1738" },
+  settingsLink: { marginTop: 6, alignSelf: "flex-start" },
+  link: { fontSize: 12, fontWeight: "700", color: "#2563EB" },
 });

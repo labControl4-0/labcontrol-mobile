@@ -2,6 +2,10 @@ import React from "react";
 import { View, TouchableOpacity, StyleSheet } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+/** Distância da barra até a borda de baixo, acima da área do sistema. */
+const BOTTOM_GAP = 16;
 
 interface BottomNavBarProps {
   activeTab?: "dashboard" | "devices" | "labs" | "chat" | "notifications" | "profile";
@@ -9,6 +13,9 @@ interface BottomNavBarProps {
 
 export function BottomNavBar({ activeTab = "dashboard" }: BottomNavBarProps) {
   const router = useRouter();
+  // Com edge-to-edge (app.json), o app desenha atrás da barra de botões do
+  // Android. O inset de baixo é a altura dessa barra (ou do gesto no iPhone).
+  const insets = useSafeAreaInsets();
 
   const tabs = [
     { id: "dashboard", icon: "grid", route: "/Dashboard" },
@@ -20,7 +27,7 @@ export function BottomNavBar({ activeTab = "dashboard" }: BottomNavBarProps) {
   ];
 
   return (
-    <View style={styles.bottomTab}>
+    <View style={[styles.bottomTab, { bottom: BOTTOM_GAP + insets.bottom }]}>
       {tabs.map((tab) => {
         const isActive = activeTab === tab.id;
         return (
@@ -46,7 +53,6 @@ const styles = StyleSheet.create({
     position: "absolute",
     left: 22,
     right: 22,
-    bottom: 16,
     backgroundColor: "#fff",
     borderRadius: 24,
     paddingVertical: 11,

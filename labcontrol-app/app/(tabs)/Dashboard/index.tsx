@@ -15,6 +15,7 @@ import { useRouter } from "expo-router";
 import {
   getDashboardData,
   type DashboardData,
+  type MetricReading,
 } from "../../../services/dasbhoardServices";
 import { BottomNavBar } from "../../components/BottomNavBar";
 import { getAuthSession } from "../../../lib/auth";
@@ -27,30 +28,11 @@ type StatCardItem = {
   badge: string;
 };
 
-type MachineMetric = {
-  id?: string;
-  machineId?: string;
-  machineName?: string;
-  temperature?: number;
-  temp?: number;
-  energyConsumption?: number;
-  energy?: number;
-  power?: number;
-  value?: number;
-  name?: string;
-  createdAt?: string;
-  timestamp?: string;
-};
+/** Até 5 máquinas por gráfico, para as barras caberem na largura do celular. */
+const MAX_BARS = 5;
 
-function getMetricEnergy(metric: MachineMetric): number | null {
-  const value = metric.energyConsumption ?? metric.energy ?? metric.power;
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-function getMetricTemperature(metric: MachineMetric): number | null {
-  const value = metric.temperature ?? metric.temp;
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
+/** Uma casa decimal, sem zeros sobrando: 24.837 -> "24.8", 120 -> "120". */
+const short = (value: number) => String(Number(value.toFixed(1)));
 
 type BarItem = {
   height: number;
@@ -75,30 +57,23 @@ function tempColor(celsius: number): { top: string; bottom: string } {
 }
 
 function buildBarData(
-  metrics: MachineMetric[],
-  getValue: (m: MachineMetric) => number | null,
+  readings: MetricReading[],
   format: (v: number) => string,
   getColor: (value: number, ratio: number) => { top: string; bottom: string }
 ): BarItem[] {
-  const source = metrics
-    .map((metric) => ({ metric, value: getValue(metric) }))
-    .filter(
-      (item): item is { metric: MachineMetric; value: number } =>
-        item.value !== null
-    )
-    .slice(-5);
+  const source = readings.slice(0, MAX_BARS);
 
   if (source.length === 0) return [];
 
   const maxValue = Math.max(...source.map((item) => Math.abs(item.value)), 1);
 
-  return source.map(({ metric, value }) => {
+  return source.map(({ machineName, value }) => {
     const ratio = Math.abs(value) / maxValue;
     const color = getColor(value, ratio);
     return {
       height: Math.min(100, ratio * 100),
       value,
-      label: metric.machineName ?? metric.machineId ?? "Máquina",
+      label: machineName,
       formattedValue: format(value),
       colorTop: color.top,
       colorBottom: color.bottom,
@@ -188,22 +163,19 @@ export default function DashboardScreen() {
   const registeredUsers = dashboardData?.registeredUsers ?? 0;
   const activeAlerts = dashboardData?.activeAlerts ?? 0;
 
-  const metrics = (dashboardData?.metrics ?? []) as MachineMetric[];
-  const hasEnergyData = metrics.some((metric) => getMetricEnergy(metric) !== null);
-  const hasTemperatureData = metrics.some(
-    (metric) => getMetricTemperature(metric) !== null
-  );
+  const energyReadings = dashboardData?.energyReadings ?? [];
+  const temperatureReadings = dashboardData?.temperatureReadings ?? [];
+  const hasEnergyData = energyReadings.length > 0;
+  const hasTemperatureData = temperatureReadings.length > 0;
 
   const energyBars = buildBarData(
-    metrics,
-    getMetricEnergy,
-    (v) => `${v}W`,
+    energyReadings,
+    (v) => `${short(v)}kW`,
     (_v, ratio) => energyColor(ratio)
   );
   const temperatureBars = buildBarData(
-    metrics,
-    getMetricTemperature,
-    (v) => `${v}°`,
+    temperatureReadings,
+    (v) => `${short(v)}°`,
     (v, _ratio) => tempColor(v)
   );
 
@@ -216,7 +188,7 @@ export default function DashboardScreen() {
           loading || !dashboardData
             ? "--"
             : hasEnergyData
-              ? totalEnergy.toFixed(0)
+              ? short(totalEnergy)
               : "—",
         unit: "kW",
         badge: "API",
@@ -252,7 +224,16 @@ export default function DashboardScreen() {
             : "OK",
       },
     ],
-    [loading, totalEnergy, avgTemp, registeredUsers, activeAlerts]
+    [
+      loading,
+      dashboardData,
+      hasEnergyData,
+      hasTemperatureData,
+      totalEnergy,
+      avgTemp,
+      registeredUsers,
+      activeAlerts,
+    ]
   );
 
   return (

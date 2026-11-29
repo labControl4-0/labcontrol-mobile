@@ -13,10 +13,36 @@ export const ANDROID_CHANNEL_ID = "machine-alerts";
 export const ANDROID_CHANNEL_NAME = "Alertas de máquinas";
 
 export type PermissionState = {
-  status: "granted" | "denied" | "undetermined" | "unsupported";
+  /**
+   * "unsupported": web (o push do app é só Android/iOS).
+   * "error": aparelho suportado, mas a chamada nativa falhou.
+   */
+  status: "granted" | "denied" | "undetermined" | "unsupported" | "error";
   /** false quando o sistema não mostra mais o pedido (usuário negou de vez). */
   canAskAgain: boolean;
 };
+
+const PERMISSION_LABEL: Record<PermissionState["status"], string> = {
+  granted: "Permitidas",
+  denied: "Negadas",
+  undetermined: "Ainda não autorizadas",
+  unsupported: "Não suportadas neste ambiente",
+  error: "Não foi possível verificar",
+};
+
+/** Texto da situação na tela. "Bloqueadas" só quando o sistema não mostra mais o pedido. */
+export function permissionLabel(permission: PermissionState): string {
+  if (permission.status === "denied" && !permission.canAskAgain) return "Bloqueadas";
+  return PERMISSION_LABEL[permission.status];
+}
+
+/**
+ * Registra no console só em desenvolvimento. O erro nativo pode trazer dados
+ * do aparelho, então nunca vai para a tela nem para o servidor.
+ */
+function logPushError(step: string, error: unknown): void {
+  if (__DEV__) console.warn(`[push] falha ao ${step}:`, error);
+}
 
 // Os dois ramos declaram os mesmos campos: o projeto compila sem "strict", e
 // sem isso o TypeScript não estreita a união pelo campo "ok".
@@ -76,8 +102,9 @@ export async function getPermissionState(): Promise<PermissionState> {
   if (!isMobile()) return { status: "unsupported", canAskAgain: false };
   try {
     return toState(await Notifications.getPermissionsAsync());
-  } catch {
-    return { status: "unsupported", canAskAgain: false };
+  } catch (error) {
+    logPushError("consultar a permissão", error);
+    return { status: "error", canAskAgain: true };
   }
 }
 
@@ -87,13 +114,22 @@ export async function getPermissionState(): Promise<PermissionState> {
  */
 export async function requestPermission(): Promise<PermissionState> {
   if (!isMobile()) return { status: "unsupported", canAskAgain: false };
+
+  // Sem o canal, o Android 13+ pode não mostrar a janela; mesmo assim tenta
+  // pedir, em vez de desistir antes.
   try {
     await ensureAndroidChannel();
+  } catch (error) {
+    logPushError("criar o canal Android", error);
+  }
+
+  try {
     const current = toState(await Notifications.getPermissionsAsync());
     if (current.status === "granted" || !current.canAskAgain) return current;
     return toState(await Notifications.requestPermissionsAsync());
-  } catch {
-    return { status: "unsupported", canAskAgain: false };
+  } catch (error) {
+    logPushError("pedir a permissão", error);
+    return { status: "error", canAskAgain: true };
   }
 }
 

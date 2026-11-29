@@ -22,6 +22,7 @@ export type PushSetupResult =
   | { status: "registered"; maskedToken: string; alreadyRegistered: boolean }
   | { status: "permission_denied"; canAskAgain: boolean }
   | { status: "permission_pending" }
+  | { status: "permission_error"; message: string }
   | { status: "unsupported"; message: string }
   | { status: "token_unavailable"; message: string }
   | { status: "no_session" }
@@ -73,6 +74,12 @@ async function runSetup(options: { prompt?: boolean; force?: boolean }): Promise
 
   if (permission.status === "unsupported") {
     return { status: "unsupported", message: "Notificações não são suportadas aqui." };
+  }
+  if (permission.status === "error") {
+    return {
+      status: "permission_error",
+      message: "Não foi possível pedir a permissão de notificação neste aparelho.",
+    };
   }
   if (permission.status === "undetermined") return { status: "permission_pending" };
   if (permission.status !== "granted") {

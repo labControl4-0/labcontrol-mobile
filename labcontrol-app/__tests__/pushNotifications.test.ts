@@ -144,12 +144,49 @@ describe("permissão", () => {
     expect(Notifications.requestPermissionsAsync).not.toHaveBeenCalled();
   });
 
-  it("erro nativo ao consultar a permissão vira 'não suportado', sem lançar", async () => {
+  it("erro nativo ao consultar a permissão é erro, não 'não suportado', e não lança", async () => {
+    jest.spyOn(console, "warn").mockImplementation(() => undefined);
     Notifications.getPermissionsAsync.mockRejectedValueOnce(new Error("módulo nativo ausente"));
 
-    await expect(setupPushNotifications({ prompt: false })).resolves.toMatchObject({
-      status: "unsupported",
+    await expect(setupPushNotifications({ prompt: false })).resolves.toEqual({
+      status: "permission_error",
+      message: expect.stringMatching(/Não foi possível pedir a permissão/),
     });
+  });
+
+  it("erro ao pedir a permissão: avisa, não gera token, não chama o servidor e não expõe o erro nativo", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    Notifications.requestPermissionsAsync.mockRejectedValueOnce(new Error("detalhe nativo do aparelho"));
+    const fetchMock = mockFetch();
+
+    const result = await setupPushNotifications({ prompt: true });
+
+    expect(result).toMatchObject({ status: "permission_error" });
+    expect(JSON.stringify(result)).not.toContain("detalhe nativo");
+    expect(Notifications.getExpoPushTokenAsync).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    // Só no console de desenvolvimento, para diagnóstico.
+    expect(warn).toHaveBeenCalledWith("[push] falha ao pedir a permissão:", expect.any(Error));
+  });
+
+  it("falha ao criar o canal Android não impede o pedido de permissão", async () => {
+    jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    Notifications.setNotificationChannelAsync.mockRejectedValueOnce(new Error("canal"));
+    mockFetch({ status: 201, body: {} });
+
+    const result = await setupPushNotifications({ prompt: true });
+
+    expect(Notifications.requestPermissionsAsync).toHaveBeenCalled();
+    expect(result).toMatchObject({ status: "registered" });
+  });
+
+  it("rótulo da situação: 'Negadas' enquanto ainda pode pedir, 'Bloqueadas' só quando não pode", () => {
+    const { permissionLabel } = require("../lib/push/notifications");
+    expect(permissionLabel({ status: "denied", canAskAgain: true })).toBe("Negadas");
+    expect(permissionLabel({ status: "denied", canAskAgain: false })).toBe("Bloqueadas");
+    expect(permissionLabel({ status: "granted", canAskAgain: true })).toBe("Permitidas");
+    expect(permissionLabel({ status: "error", canAskAgain: true })).toBe("Não foi possível verificar");
+    expect(permissionLabel({ status: "unsupported", canAskAgain: false })).toBe("Não suportadas neste ambiente");
   });
 
   it("notificação local sem permissão devolve false em vez de lançar", async () => {

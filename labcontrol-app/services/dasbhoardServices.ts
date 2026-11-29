@@ -1,5 +1,9 @@
-
-
+// Dados do Dashboard: usuários, plantas, máquinas, métricas e eventos da API.
+//
+// A API devolve cada métrica como uma leitura com nome e valor:
+//   GET /machine-metrics/machine/{id} -> [{ id, machineId, name, value, timestamp }]
+// O endpoint de IoT grava "temperature" e "vibration". O consumo de energia só
+// aparece se algum dispositivo enviar uma métrica com um dos nomes de energia.
 import { apiFetch } from "./api";
 
 type User = {
@@ -19,10 +23,15 @@ type Machine = {
   plantId?: string;
 };
 
-type MachineMetric = {
-  id?: string;
+export type MachineMetric = {
+  id?: string | number;
   machineId?: string;
   machineName?: string;
+  /** Formato da API: nome da grandeza e valor. */
+  name?: string;
+  value?: number;
+  timestamp?: string;
+  /** Formato antigo, com um campo por grandeza. Ainda aceito. */
   temperature?: number;
   temp?: number;
   energyConsumption?: number;
@@ -31,45 +40,111 @@ type MachineMetric = {
   createdAt?: string;
 };
 
-type MachineEvent = {
+export type MachineEvent = {
   id: string;
   machineId?: string;
-  title?: string;
-  description?: string;
+  eventType?: string;
+  message?: string;
+  createdAt?: string;
+  /** Formato da API: null enquanto o evento está aberto. */
+  resolvedAt?: string | null;
+  /** Formatos antigos. */
   resolved?: boolean;
   isResolved?: boolean;
-  createdAt?: string;
+};
+
+export type MetricKind = "energy" | "temperature";
+
+/** Última leitura de uma grandeza em uma máquina. */
+export type MetricReading = {
+  machineId: string;
+  machineName: string;
+  value: number;
+  timestamp: string | null;
 };
 
 export type DashboardData = {
+  /** Soma da última leitura de energia de cada máquina. */
   totalEnergy: number;
+  /** Média da última leitura de temperatura de cada máquina. */
   avgTemp: number;
   registeredUsers: number;
   activeAlerts: number;
+  energyReadings: MetricReading[];
+  temperatureReadings: MetricReading[];
   metrics: MachineMetric[];
   events: MachineEvent[];
 };
 
-function getMetricEnergy(metric: MachineMetric) {
-  const value = metric.energyConsumption ?? metric.energy ?? metric.power;
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+const METRIC_NAMES: Record<MetricKind, ReadonlySet<string>> = {
+  energy: new Set(["energy", "energyconsumption", "power", "energia", "consumo", "potencia", "potência"]),
+  temperature: new Set(["temperature", "temp", "temperatura"]),
+};
+
+const finite = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
+
+/** Valor da métrica para a grandeza pedida, ou null se a leitura for de outra. */
+export function readMetricValue(metric: MachineMetric, kind: MetricKind): number | null {
+  if (typeof metric.name === "string" && metric.name.trim() !== "") {
+    return METRIC_NAMES[kind].has(metric.name.trim().toLowerCase()) ? finite(metric.value) : null;
+  }
+  return kind === "energy"
+    ? finite(metric.energyConsumption ?? metric.energy ?? metric.power)
+    : finite(metric.temperature ?? metric.temp);
 }
 
-function getMetricTemperature(metric: MachineMetric) {
-  const value = metric.temperature ?? metric.temp;
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+/**
+ * Última leitura da grandeza em cada máquina. Somar todo o histórico daria um
+ * consumo maior a cada nova leitura. Sem data, vale a que veio por último.
+ */
+export function latestReadings(metrics: MachineMetric[], kind: MetricKind): MetricReading[] {
+  const latest = new Map<string, MetricReading & { time: number }>();
+
+  for (const metric of metrics) {
+    const value = readMetricValue(metric, kind);
+    if (value === null) continue;
+
+    const machineId = metric.machineId ?? metric.machineName ?? "?";
+    const when = metric.timestamp ?? metric.createdAt ?? null;
+    const parsed = when ? Date.parse(when) : NaN;
+    const time = Number.isNaN(parsed) ? -Infinity : parsed;
+
+    const current = latest.get(machineId);
+    if (!current || time >= current.time) {
+      latest.set(machineId, {
+        machineId,
+        machineName: metric.machineName ?? machineId,
+        value,
+        timestamp: when,
+        time,
+      });
+    }
+  }
+
+  return [...latest.values()].map(({ time: _time, ...reading }) => reading);
 }
 
-function isEventActive(event: MachineEvent) {
-  if (typeof event.resolved === "boolean") {
-    return !event.resolved;
+export function isEventActive(event: MachineEvent): boolean {
+  if ("resolvedAt" in event) {
+    return event.resolvedAt === null || event.resolvedAt === undefined || event.resolvedAt === "";
   }
-
-  if (typeof event.isResolved === "boolean") {
-    return !event.isResolved;
-  }
-
+  if (typeof event.resolved === "boolean") return !event.resolved;
+  if (typeof event.isResolved === "boolean") return !event.isResolved;
   return true;
+}
+
+function emptyDashboard(registeredUsers: number): DashboardData {
+  return {
+    totalEnergy: 0,
+    avgTemp: 0,
+    registeredUsers,
+    activeAlerts: 0,
+    energyReadings: [],
+    temperatureReadings: [],
+    metrics: [],
+    events: [],
+  };
 }
 
 export async function getDashboardData(): Promise<DashboardData> {
@@ -78,16 +153,7 @@ export async function getDashboardData(): Promise<DashboardData> {
     apiFetch("/plants") as Promise<Plant[]>,
   ]);
 
-  if (!plants.length) {
-    return {
-      totalEnergy: 0,
-      avgTemp: 0,
-      registeredUsers: users.length,
-      activeAlerts: 0,
-      metrics: [],
-      events: [],
-    };
-  }
+  if (!plants.length) return emptyDashboard(users.length);
 
   const machinesResults = await Promise.all(
     plants.map((plant) =>
@@ -97,16 +163,7 @@ export async function getDashboardData(): Promise<DashboardData> {
 
   const machines = machinesResults.flat() as Machine[];
 
-  if (!machines.length) {
-    return {
-      totalEnergy: 0,
-      avgTemp: 0,
-      registeredUsers: users.length,
-      activeAlerts: 0,
-      metrics: [],
-      events: [],
-    };
-  }
+  if (!machines.length) return emptyDashboard(users.length);
 
   const metricsResults = await Promise.all(
     machines.map(async (machine) => {
@@ -115,6 +172,7 @@ export async function getDashboardData(): Promise<DashboardData> {
       )) as MachineMetric[];
       return metrics.map((metric) => ({
         ...metric,
+        machineId: metric.machineId ?? machine.id,
         machineName: machine.name ?? machine.id,
       }));
     })
@@ -129,27 +187,23 @@ export async function getDashboardData(): Promise<DashboardData> {
   const metrics = metricsResults.flat() as MachineMetric[];
   const events = eventsResults.flat() as MachineEvent[];
 
-  const totalEnergy = metrics.reduce(
-    (sum, metric) => sum + getMetricEnergy(metric),
-    0
-  );
+  const energyReadings = latestReadings(metrics, "energy");
+  const temperatureReadings = latestReadings(metrics, "temperature");
 
-  const temperatures = metrics
-    .map(getMetricTemperature)
-    .filter((value): value is number => typeof value === "number");
-
+  const totalEnergy = energyReadings.reduce((sum, reading) => sum + reading.value, 0);
   const avgTemp =
-    temperatures.length > 0
-      ? temperatures.reduce((sum, temp) => sum + temp, 0) / temperatures.length
+    temperatureReadings.length > 0
+      ? temperatureReadings.reduce((sum, reading) => sum + reading.value, 0) /
+        temperatureReadings.length
       : 0;
-
-  const activeAlerts = events.filter(isEventActive).length;
 
   return {
     totalEnergy,
     avgTemp,
     registeredUsers: users.length,
-    activeAlerts,
+    activeAlerts: events.filter(isEventActive).length,
+    energyReadings,
+    temperatureReadings,
     metrics,
     events,
   };
