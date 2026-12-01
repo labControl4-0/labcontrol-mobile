@@ -11,7 +11,15 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { BottomNavBar } from "../../components/BottomNavBar";
-import { getToken } from "../../../services/tokenStorage";
+import { ApiError } from "../../../services/api";
+import {
+  getMachinesByPlantCached,
+  getPlantsCached,
+  getSectorsByPlantCached,
+} from "../../../services/catalogService";
+import { normalizeMachineStatus } from "../../../lib/machineStatus";
+import { OfflineBanner } from "../../components/OfflineBanner";
+import { PendingOccurrencesButton } from "../../components/PendingOccurrencesButton";
 
 type MachineStatus = "active" | "warning" | "error" | "idle";
 
@@ -36,9 +44,9 @@ type Plant = {
 type PlantGroup = {
   plant: Plant;
   machines: Machine[];
+  /** Nome de cada setor, pelo id. Pode faltar se os setores não carregarem. */
+  sectorNames: Record<string, string>;
 };
-
-const API_URL = "http://ec2-3-222-252-59.compute-1.amazonaws.com/api";
 
 const STATUS_LABEL: Record<MachineStatus, string> = {
   active: "Ativo",
@@ -54,13 +62,25 @@ const STATUS_COLOR: Record<MachineStatus, string> = {
   idle: "#9CA3AF",
 };
 
-function MachineCard({ machine }: { machine: Machine }) {
-  const status = machine.status;
-  const color = STATUS_COLOR[status] ?? "#9CA3AF";
-  const label = STATUS_LABEL[status] ?? "Desconhecido";
+function MachineCard({
+  machine,
+  onPress,
+}: {
+  machine: Machine;
+  onPress: () => void;
+}) {
+  // "Ativo", "ATIVO", "Active"... viram "active".
+  const status = normalizeMachineStatus(machine.status);
+  const color = status ? STATUS_COLOR[status] : "#9CA3AF";
+  const label = status ? STATUS_LABEL[status] : machine.status || "Desconhecido";
 
   return (
-    <View style={styles.card}>
+    <TouchableOpacity
+      style={styles.card}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`Registrar ocorrência em ${machine.name}`}
+    >
       <View style={[styles.statusDot, { backgroundColor: color }]} />
 
       <View style={styles.cardBody}>
@@ -78,7 +98,9 @@ function MachineCard({ machine }: { machine: Machine }) {
       >
         <Text style={[styles.badgeText, { color }]}>{label}</Text>
       </View>
-    </View>
+
+      <Ionicons name="add-circle-outline" size={20} color="#2563EB" />
+    </TouchableOpacity>
   );
 }
 
@@ -88,6 +110,8 @@ export default function MachinesScreen() {
   const [groups, setGroups] = useState<PlantGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Data da cópia offline mais antiga exibida; null quando tudo veio da API.
+  const [offlineSince, setOfflineSince] = useState<string | null>(null);
 
   useEffect(() => {
     loadMachines();
@@ -98,92 +122,45 @@ export default function MachinesScreen() {
       setLoading(true);
       setError(null);
 
-      const token = await getToken();
+      const cachedDates: string[] = [];
+      const track = <T,>(r: { data: T; source: string; cachedAt?: string }) => {
+        if (r.source === "cache" && r.cachedAt) cachedDates.push(r.cachedAt);
+        return r.data;
+      };
 
-      if (!token) {
-        setError("Usuário não autenticado.");
-        return;
-      }
-
-      console.log("TOKEN:", token);
-
-      const plantsResponse = await fetch(`${API_URL}/plants`, {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/json",
-        },
-      });
-
-      if (!plantsResponse.ok) {
-        throw new Error(
-          `Erro ao buscar labs (${plantsResponse.status})`
-        );
-      }
-
-      const plants: Plant[] = await plantsResponse.json();
-
-      console.log("PLANTS:", plants);
+      const plants = track(await getPlantsCached()) as Plant[];
 
       const groupsData = await Promise.all(
-        plants.map(async (plant) => {
+        plants.map(async (plant): Promise<PlantGroup> => {
+          let machines: Machine[] = [];
+          let sectorNames: Record<string, string> = {};
+
           try {
-            const machinesResponse = await fetch(
-              `${API_URL}/machines/plant/${plant.id}`,
-              {
-                method: "GET",
-                headers: {
-                  Authorization: `Bearer ${token}`,
-                  Accept: "application/json",
-                },
-              }
-            );
-
-            if (!machinesResponse.ok) {
-              console.warn(
-                `Erro ao buscar máquinas do lab ${plant.name}`
-              );
-
-              return {
-                plant,
-                machines: [],
-              };
-            }
-
-            const machines: Machine[] =
-              await machinesResponse.json();
-
-            return {
-              plant,
-              machines,
-            };
+            machines = track(await getMachinesByPlantCached(plant.id)) as Machine[];
           } catch (err) {
-            console.error(
-              `Erro ao buscar máquinas do lab ${plant.name}`,
-              err
-            );
-
-            return {
-              plant,
-              machines: [],
-            };
+            if (err instanceof ApiError && err.code === "unauthorized") throw err;
+            console.warn(`Máquinas do lab ${plant.name} indisponíveis.`);
           }
+
+          try {
+            const sectors = track(await getSectorsByPlantCached(plant.id));
+            sectorNames = Object.fromEntries(sectors.map((s) => [s.id, s.name]));
+          } catch (err) {
+            if (err instanceof ApiError && err.code === "unauthorized") throw err;
+            // Sem nome do setor, o formulário mostra só o id.
+          }
+
+          return { plant, machines, sectorNames };
         })
       );
 
-      console.log("GROUPS:", groupsData);
-
       setGroups(groupsData);
-    } catch (err: any) {
-      console.error("Erro:", err);
-
-      const isOffline =
-        err?.message?.includes("Network") ||
-        err?.message?.includes("fetch");
-
+      setOfflineSince(cachedDates.length > 0 ? cachedDates.sort()[0] : null);
+    } catch (err) {
+      // Em 401 o api.ts já limpou a sessão e redirecionou para o login.
       setError(
-        isOffline
-          ? "Servidor indisponível. Verifique sua conexão."
+        err instanceof ApiError
+          ? err.message
           : "Não foi possível carregar as máquinas."
       );
     } finally {
@@ -215,16 +192,36 @@ export default function MachinesScreen() {
 
           <Text style={styles.title}>Máquinas</Text>
 
-          <View style={styles.headerSpacer} />
+          <PendingOccurrencesButton />
         </View>
+
+        {offlineSince && !loading ? (
+          <OfflineBanner cachedAt={offlineSince} onRetry={loadMachines} />
+        ) : null}
 
         <Text style={styles.subtitle}>
           {loading
             ? "Carregando..."
             : error
             ? ""
-            : `${totalMachines} máquina(s) em ${groups.length} lab(s)`}
+            : `${totalMachines} máquina(s) em ${groups.length} lab(s). Toque numa máquina para registrar uma ocorrência.`}
         </Text>
+
+        <TouchableOpacity
+          style={styles.mapButton}
+          onPress={() => router.push("/MachineMap" as any)}
+          accessibilityRole="button"
+          accessibilityLabel="Ver máquinas no mapa"
+        >
+          <Ionicons name="map" size={18} color="#2563EB" />
+          <View style={styles.cardBody}>
+            <Text style={styles.mapButtonTitle}>Ver no mapa</Text>
+            <Text style={styles.cardModel}>
+              Sua localização, distância até cada máquina e máquinas de exemplo.
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color="#9CA3AF" />
+        </TouchableOpacity>
 
         {loading ? (
           <ActivityIndicator
@@ -255,7 +252,7 @@ export default function MachinesScreen() {
             </Text>
           </View>
         ) : (
-          groups.map(({ plant, machines }) => (
+          groups.map(({ plant, machines, sectorNames }) => (
             <View key={plant.id} style={styles.section}>
               <View style={styles.sectionHeader}>
                 <Ionicons
@@ -279,6 +276,17 @@ export default function MachinesScreen() {
                     <MachineCard
                       key={machine.id}
                       machine={machine}
+                      onPress={() =>
+                        router.push({
+                          pathname: "/NewOccurrence",
+                          params: {
+                            machineId: machine.id,
+                            machineName: machine.name,
+                            sectorId: machine.sectorId ?? "",
+                            sectorName: sectorNames[machine.sectorId] ?? "",
+                          },
+                        } as any)
+                      }
                     />
                   ))}
                 </View>
@@ -312,10 +320,6 @@ const styles = StyleSheet.create({
     marginBottom: 18,
   },
 
-  headerSpacer: {
-    width: 22,
-  },
-
   title: {
     fontSize: 18,
     fontWeight: "700",
@@ -331,6 +335,22 @@ const styles = StyleSheet.create({
 
   section: {
     marginBottom: 24,
+  },
+
+  mapButton: {
+    backgroundColor: "#EFF6FF",
+    borderRadius: 18,
+    padding: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    marginBottom: 20,
+  },
+
+  mapButtonTitle: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#1D4ED8",
   },
 
   sectionHeader: {

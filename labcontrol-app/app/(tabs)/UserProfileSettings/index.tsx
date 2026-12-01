@@ -20,17 +20,24 @@ import { useRouter } from "expo-router";
 import { BottomNavBar } from "../../components/BottomNavBar";
 import {
   getAuthSession,
-  getAuthToken,
   saveAuthSession,
   clearAuthSession,
 } from "../../../lib/auth";
-import { clearAuth, getToken, getUser } from "../../../services/tokenStorage";
-import { apiFetchAuth } from "../../../services/api";
+import { ApiError, apiFetch } from "../../../services/api";
 import { updateUserPhoto } from "../../../lib/users";
 import Toast from "react-native-toast-message";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { userCache } from "../../../lib/userCache";
+import { countUnsynced } from "../../../lib/offline/occurrenceRepository";
+import { unregisterPushDevice } from "../../../services/pushRegistration";
 
-const PROFILE_IMAGE_KEY = "profile_image_uri";
+// Foto de perfil fica no cache do próprio usuário (ver docs/POLITICA_DE_DADOS.md).
+const PROFILE_IMAGE_KEY = "profileImageUri";
+const PROFILE_IMAGE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+async function getCurrentUserCache() {
+  const session = await getAuthSession();
+  return session?.user.id ? userCache(session.user.id) : null;
+}
 const WHATSAPP_NUMBER = "5511999422998";
 
 const WHATSAPP_MESSAGE =
@@ -69,27 +76,24 @@ export default function ProfileSettingsScreen() {
   }, []);
 
   const loadProfile = async () => {
-    let s: any = await getAuthSession();
+    const s = await getAuthSession();
 
     if (!s) {
-      const [token, user] = await Promise.all([getToken(), getUser()]);
-      if (!token && !user) {
-        router.replace("/");
-        return;
-      }
-      s = { ...(user ?? {}), token };
+      router.replace("/");
+      return;
     }
 
-    const name = s.user?.name ?? s.name ?? "";
-    const emailVal = s.user?.email ?? s.email ?? "";
+    const name = s.user.name ?? "";
+    const emailVal = s.user.email ?? "";
 
     setProfileName(name);
     setTempName(name);
     setEmail(emailVal);
 
     try {
-      const savedImage = await AsyncStorage.getItem(PROFILE_IMAGE_KEY);
-      if (savedImage) setProfileImage(savedImage);
+      const cache = s.user.id ? userCache(s.user.id) : null;
+      const savedImage = await cache?.get<string>(PROFILE_IMAGE_KEY);
+      setProfileImage(savedImage ?? null);
     } catch (_) {}
   };
 
@@ -121,7 +125,7 @@ export default function ProfileSettingsScreen() {
       password: "",
     };
 
-    await apiFetchAuth(`/users/${userId}`, {
+    await apiFetch(`/users/${userId}`, {
       method: "PUT",
       body: JSON.stringify(payload),
     });
@@ -159,15 +163,26 @@ export default function ProfileSettingsScreen() {
   }
 };
 
-  const handleLogout = () => {
-    Alert.alert("Sair", "Deseja sair da conta?", [
+  const handleLogout = async () => {
+    const session = await getAuthSession();
+    const pending = session?.user.id
+      ? await countUnsynced(session.user.id).catch(() => 0)
+      : 0;
+
+    const message =
+      pending > 0
+        ? `Você tem ${pending} ocorrência(s) ainda não enviada(s). Elas ficam salvas neste aparelho e serão enviadas quando você entrar de novo. Deseja sair?`
+        : "Deseja sair da conta?";
+
+    Alert.alert("Sair", message, [
       { text: "Cancelar", style: "cancel" },
       {
         text: "Sair",
         style: "destructive",
         onPress: async () => {
-          await clearAuth();
-          clearAuthSession();
+          // Remove o aparelho do usuário no servidor enquanto a sessão ainda vale.
+          await unregisterPushDevice();
+          await clearAuthSession();
 
           if (Platform.OS === "web") {
             window.location.replace("/");
@@ -225,16 +240,16 @@ export default function ProfileSettingsScreen() {
     setSavingPhoto(true);
 
     try {
-      await AsyncStorage.setItem(PROFILE_IMAGE_KEY, uri);
+      const cache = await getCurrentUserCache();
+      await cache?.set(PROFILE_IMAGE_KEY, uri, PROFILE_IMAGE_TTL_MS);
       setProfileImage(uri);
 
-      const token = await getAuthToken();
-
-      if (token) {
-        try {
-          await updateUserPhoto(token, uri);
-          Toast.show({ type: "success", text1: "Foto atualizada!" });
-        } catch {
+      try {
+        await updateUserPhoto(uri);
+        Toast.show({ type: "success", text1: "Foto atualizada!" });
+      } catch (error) {
+        // Em 401 a sessão já foi limpa e o app volta ao login; não mostra aviso extra.
+        if (!(error instanceof ApiError && error.code === "unauthorized")) {
           Toast.show({
             type: "info",
             text1: "Foto salva localmente",

@@ -14,11 +14,11 @@ import Svg, { Polygon, Circle, G, Rect } from "react-native-svg";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 
-import { getAuthSession } from "../../../lib/auth";
+import { apiFetch } from "../../../services/api";
+import { canonicalMachineStatus } from "../../../lib/machineStatus";
 import type { Plant, Sector, SectorPoint, Machine, MachineStatus, BBox } from "../../../types/blueprint";
 
 // ─── CONFIG ───────────────────────────────────────────────────────────────────
-const API_BASE      = "http://ec2-3-222-252-59.compute-1.amazonaws.com/api";
 const CANVAS_PADDING = 48;
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get("window");
@@ -53,31 +53,19 @@ const STATUS_LABEL: Record<MachineStatus, string> = {
 };
 
 // ─── API ──────────────────────────────────────────────────────────────────────
-async function buildHeaders(): Promise<Record<string, string>> {
-  const session = await getAuthSession();
-  return {
-    accept:        "text/plain",
-    Authorization: `Bearer ${session!.token}`,
-  };
-}
-
 async function fetchPlant(id: string): Promise<Plant> {
-  const res = await fetch(`${API_BASE}/plants/${id}`, { headers: await buildHeaders() });
-  if (!res.ok) throw new Error(`Erro ao buscar planta (${res.status})`);
-  return res.json();
+  return apiFetch(`/plants/${id}`);
 }
 
 async function fetchSectors(plantId: string): Promise<Sector[]> {
-  const res = await fetch(`${API_BASE}/sectors/plant/${plantId}`, { headers: await buildHeaders() });
-  if (!res.ok) throw new Error(`Erro ao buscar setores (${res.status})`);
-  const raw: Omit<Sector, "points">[] = await res.json();
+  const raw: Omit<Sector, "points">[] = await apiFetch(`/sectors/plant/${plantId}`);
   return raw.map((s) => ({ ...s, points: JSON.parse(s.pointsJson) as SectorPoint[] }));
 }
 
 async function fetchMachines(plantId: string): Promise<Machine[]> {
-  const res = await fetch(`${API_BASE}/machines/plant/${plantId}`, { headers: await buildHeaders() });
-  if (!res.ok) throw new Error(`Erro ao buscar máquinas (${res.status})`);
-  return res.json();
+  const raw: Machine[] = await apiFetch(`/machines/plant/${plantId}`);
+  // "Ativo", "ATIVO", "Active"... viram "active"; desconhecido fica como veio.
+  return raw.map((m) => ({ ...m, status: canonicalMachineStatus(m.status) as MachineStatus }));
 }
 
 // ─── HELPERS ─────────────────────────────────────────────────────────────────
@@ -246,7 +234,14 @@ function MachineModal({
 
   return (
     <Modal transparent animationType="slide" visible={visible} onRequestClose={onClose}>
-      <TouchableOpacity style={s.overlay} activeOpacity={1} onPress={onClose}>
+      <View style={s.overlay}>
+        <TouchableOpacity
+          style={StyleSheet.absoluteFill}
+          activeOpacity={1}
+          onPress={onClose}
+          accessibilityRole="button"
+          accessibilityLabel="Fechar detalhes da máquina"
+        />
         <View style={s.sheet}>
           <View style={s.handle} />
 
@@ -283,7 +278,7 @@ function MachineModal({
             <Text style={s.closeBtnText}>Fechar</Text>
           </TouchableOpacity>
         </View>
-      </TouchableOpacity>
+      </View>
     </Modal>
   );
 }
@@ -299,7 +294,7 @@ function SectorLayer({
   bbox:     BBox;
 }) {
   return (
-    <Svg width={bbox.svgW} height={bbox.svgH} style={StyleSheet.absoluteFillObject}>
+    <Svg width={bbox.svgW} height={bbox.svgH} style={StyleSheet.absoluteFill}>
       {/* Dot grid */}
       {Array.from({ length: 22 }).map((_, row) =>
         Array.from({ length: 18 }).map((_, col) => (
@@ -472,7 +467,7 @@ export default function FloorPlanScreen() {
   if (loading) {
     return (
       <View style={[s.root, s.center]}>
-        <StatusBar barStyle="light-content" backgroundColor={C.bg} />
+        <StatusBar barStyle="light-content" />
         <ActivityIndicator color={C.sectorLabel} size="large" />
         <Text style={s.loadingText}>Carregando planta...</Text>
       </View>
@@ -483,7 +478,7 @@ export default function FloorPlanScreen() {
   if (error) {
     return (
       <View style={[s.root, s.center]}>
-        <StatusBar barStyle="light-content" backgroundColor={C.bg} />
+        <StatusBar barStyle="light-content" />
         <Text style={s.errorText}>⚠  {error}</Text>
         <TouchableOpacity style={s.retryBtn} onPress={load}>
           <Text style={s.retryText}>Tentar novamente</Text>
@@ -495,7 +490,7 @@ export default function FloorPlanScreen() {
   // ── Main ─────────────────────────────────────────────────────────────────
   return (
     <View style={s.root}>
-      <StatusBar barStyle="light-content" backgroundColor={C.bg} />
+      <StatusBar barStyle="light-content" />
 
       {/* ── Top bar ── */}
       <View style={s.topBar}>
