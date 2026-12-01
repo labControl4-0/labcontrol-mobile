@@ -8,9 +8,12 @@ import { expoNetworkSource } from "../lib/offline/networkSource";
 import { startAutoSync, startReconnectSync } from "../services/occurrenceSync";
 import { ensureAndroidChannel, installNotificationHandler } from "../lib/push/notifications";
 import { setupPushNotifications } from "../services/pushRegistration";
+import { startPushNavigation } from "../services/pushNavigation";
 
 export default function RootLayout() {
   const router = useRouter();
+
+  useEffect(() => startPushNavigation(router), [router]);
 
   useEffect(() => {
     // Versões anteriores guardavam o token no AsyncStorage: remove na abertura.
