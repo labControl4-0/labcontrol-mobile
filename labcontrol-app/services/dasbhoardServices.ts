@@ -77,7 +77,7 @@ export type DashboardData = {
 };
 
 const METRIC_NAMES: Record<MetricKind, ReadonlySet<string>> = {
-  energy: new Set(["energy", "energyconsumption", "power", "energia", "consumo", "potencia", "potência"]),
+  energy: new Set(["energy", "energyusage", "energyconsumption", "power", "energia", "consumo", "potencia", "potência"]),
   temperature: new Set(["temperature", "temp", "temperatura"]),
 };
 

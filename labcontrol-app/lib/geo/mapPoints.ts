@@ -77,7 +77,7 @@ export function machinePoint(machine: LocatedMachine): MapPoint {
   const status = machine.status ?? "";
   const lines = [
     [STATUS_LABEL[status] ?? "Status desconhecido", machine.plantName].filter(Boolean).join(" · "),
-    machine.distanceMeters !== null ? `${formatDistance(machine.distanceMeters)} de você (linha reta)` : null,
+    machine.distanceMeters !== null ? `Cerca de ${formatDistance(machine.distanceMeters)} de você (linha reta)` : null,
     SOURCE_LABEL[machine.source],
   ].filter(Boolean);
 
@@ -96,7 +96,7 @@ export function machinePoint(machine: LocatedMachine): MapPoint {
 export function plantPoint(plant: LocatedPlant): MapPoint {
   const lines = [
     plant.machineCount === 1 ? "1 máquina" : `${plant.machineCount} máquinas`,
-    plant.distanceMeters !== null ? `${formatDistance(plant.distanceMeters)} de você (linha reta)` : null,
+    plant.distanceMeters !== null ? `Cerca de ${formatDistance(plant.distanceMeters)} de você (linha reta)` : null,
     "Posição cadastrada na API",
   ].filter(Boolean);
 

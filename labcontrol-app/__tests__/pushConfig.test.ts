@@ -10,6 +10,25 @@ const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, "app.json"), "utf8"))
 const easJson = JSON.parse(fs.readFileSync(path.join(ROOT, "eas.json"), "utf8"));
 
 describe("app.config.js", () => {
+  it.each(["development", "preview"])("permite API HTTP no APK de teste (%s)", (profile) => {
+    const config = appConfig.buildConfig(appJson, {
+      EAS_BUILD_PROFILE: profile,
+      EXPO_PUBLIC_API_URL: "http://192.0.2.1:8080/api",
+    });
+    const plugin = config.plugins.find((p: unknown) => Array.isArray(p) && p[0] === "expo-build-properties");
+    expect(plugin[1].android.usesCleartextTraffic).toBe(true);
+  });
+
+  it.each([
+    { EAS_BUILD_PROFILE: "production", EXPO_PUBLIC_API_URL: "http://192.0.2.1:8080/api" },
+    { EAS_BUILD_PROFILE: "preview", EXPO_PUBLIC_API_URL: "https://api.example.com" },
+    {},
+  ])("mantém HTTP desabilitado fora do teste local: %j", (env) => {
+    const config = appConfig.buildConfig(appJson, env);
+    const plugin = config.plugins.find((p: unknown) => Array.isArray(p) && p[0] === "expo-build-properties");
+    expect(plugin[1].android.usesCleartextTraffic).toBe(false);
+  });
+
   it("no EAS Build usa o arquivo da variável secreta GOOGLE_SERVICES_JSON", () => {
     const config = appConfig.buildConfig(appJson, { GOOGLE_SERVICES_JSON: "/tmp/eas/google-services.json" });
     expect(config.android.googleServicesFile).toBe("/tmp/eas/google-services.json");

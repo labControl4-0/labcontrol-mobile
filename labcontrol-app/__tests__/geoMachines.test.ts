@@ -107,18 +107,44 @@ describe("buildMachineGeoView", () => {
     expect(nearestMachine(view)).toBeNull();
   });
 
-  it("com posição atual ordena da mais próxima para a mais distante, e empate por nome", () => {
+  it("ordena máquinas com distância estimada antes das que só têm a posição da planta", () => {
     const view = buildMachineGeoView({ plants, machines, pinned, here: HERE });
 
-    // Agitador e Prensa estão no mesmo ponto (a planta): o empate vai por nome.
-    expect(view.located.map((m) => m.id)).toEqual(["m-7", "m-1", "m-2", "m-5", "m-3"]);
+    expect(view.located.map((m) => m.id)).toEqual(["m-2", "m-3", "m-7", "m-5", "m-1"]);
     expect(view.located[0].distanceMeters).toBeCloseTo(
-      haversineDistanceMeters(HERE, { latitude: -23.5004, longitude: -47.4583 }),
+      haversineDistanceMeters(HERE, pinned[1]),
       6
     );
+    expect(view.located.filter((m) => m.source === "plant").every((m) => m.distanceMeters === null)).toBe(true);
     expect(view.plants.map((p) => p.id)).toEqual(["p-a", "p-b"]);
     expect(view.plants[1].distanceMeters).toBeGreaterThan(1000);
-    expect(nearestMachine(view)?.id).toBe("m-7");
+    expect(nearestMachine(view)?.id).toBe("m-2");
+  });
+
+  it("não apresenta uma diferença de cerca de 2 m dentro da incerteza do GPS", () => {
+    const view = buildMachineGeoView({
+      plants,
+      machines: [machines[2]],
+      pinned,
+      here: { ...pinned[1], latitude: pinned[1].latitude + 0.000018, accuracy: 8 },
+    });
+
+    expect(view.located[0]).toMatchObject({ source: "device", distanceMeters: null });
+    expect(nearestMachine(view)).toBeNull();
+  });
+
+  it("normaliza o status da API ('Ativo' -> 'active') para as cores do mapa", () => {
+    const view = buildMachineGeoView({
+      plants: [{ id: "p-1", name: "Lab", latitude: -23.5, longitude: -47.45 }],
+      machines: [
+        { id: "m-1", name: "Torno", status: "Ativo", plantId: "p-1" },
+        { id: "m-2", name: "Fresa", status: "Calibrando", plantId: "p-1" },
+      ],
+      pinned: [],
+      here: null,
+    });
+    const byId = Object.fromEntries(view.located.map((m) => [m.id, m.status]));
+    expect(byId).toEqual({ "m-1": "active", "m-2": "Calibrando" });
   });
 
   it("sem plantas nem máquinas devolve tudo vazio", () => {

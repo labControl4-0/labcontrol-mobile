@@ -5,9 +5,9 @@
 // Postgres). Usa o código real do app; só o módulo nativo de notificações é
 // simulado, com um token SINTÉTICO (o ExpoPushToken real só existe no aparelho).
 //
-// Hoje a API não tem POST /api/devices (BE-07). O teste comprova que o app
-// autentica, chama a rota e NÃO trata o aparelho como registrado. Quando o
-// BE-07 entrar, troque a expectativa para "registered" (ver docs/PUSH_NOTIFICATIONS.md).
+// A API tem POST /api/devices e DELETE /api/devices/{token} (BE-07). O teste
+// comprova que o app registra o aparelho com a sessão do usuário e que o
+// logout o remove do servidor.
 //
 // Fica desligado em `npm test`. Variáveis: E2E_API_DLL e E2E_DB_CONNECTION
 // (as mesmas de backendSync.e2e.test.ts) e E2E_API_PORT (padrão 5082).
@@ -20,6 +20,10 @@ import { getPushRegistration } from "../../lib/push/pushStore";
 import { login } from "../../services/authService";
 import { setupPushNotifications, unregisterPushDevice } from "../../services/pushRegistration";
 import { resetStorage } from "../testUtils";
+import { installNodeFetch } from "./nodeFetch";
+
+// O fetch global do jest-expo não faz requisição; a API aqui é real.
+installNodeFetch();
 
 const DLL = process.env.E2E_API_DLL;
 const DB = process.env.E2E_DB_CONNECTION;
@@ -44,11 +48,15 @@ jest.mock("expo-constants", () => ({
 
 let api: ChildProcess | null = null;
 const log: string[] = [];
+let lastProbe = "nenhuma tentativa";
 
 async function isUp() {
   try {
-    return (await fetch(`${API}/plants`)).status === 401;
-  } catch {
+    const res = await fetch(`${API}/plants`);
+    lastProbe = `GET /plants -> ${res.status}`;
+    return res.status === 401;
+  } catch (error) {
+    lastProbe = `GET /plants falhou: ${String(error)}`;
     return false;
   }
 }
@@ -79,7 +87,7 @@ describeE2E("E2E: registro do aparelho na API .NET", () => {
     const deadline = Date.now() + 90_000;
     while (!(await isUp())) {
       if (Date.now() > deadline || api.exitCode !== null) {
-        throw new Error(`API não subiu.\n${log.slice(-20).join("")}`);
+        throw new Error(`API não subiu (${lastProbe}).\n${log.slice(-20).join("")}`);
       }
       await new Promise((r) => setTimeout(r, 500));
     }
@@ -102,29 +110,49 @@ describeE2E("E2E: registro do aparelho na API .NET", () => {
     }
   });
 
-  it("sem a rota do BE-07, o app avisa e não marca o aparelho como registrado", async () => {
+  it("registra o aparelho na API com a sessão do usuário", async () => {
     const result = await setupPushNotifications({ prompt: true });
 
-    expect(result).toMatchObject({
-      status: "server_unavailable",
-      message: expect.stringMatching(/BE-07/),
+    expect(result).toEqual({
+      status: "registered",
       maskedToken: "ExponentPushToken[e2e-••••tnet]",
+      alreadyRegistered: false,
     });
-    expect(await getPushRegistration()).toBeNull();
+    expect(await getPushRegistration()).toMatchObject({ pushToken: "ExponentPushToken[e2e-sintetico-dotnet]" });
   });
 
-  it("a rota é chamada com sessão válida: o 404 não derruba o login", async () => {
-    const again = await setupPushNotifications({ prompt: false });
-
-    expect(again.status).toBe("server_unavailable");
-    // Um 401 teria limpado a sessão (MOB-01). Ela continua, e o token JWT ainda vale na API.
+  it("registrar de novo o mesmo aparelho é idempotente (200) e mantém a sessão", async () => {
     const session = await getAuthSession();
-    expect(session).not.toBeNull();
-    const plants = await fetch(`${API}/plants`, { headers: { Authorization: `Bearer ${session!.token}` } });
-    expect(plants.status).toBe(200);
+    const auth = { Authorization: `Bearer ${session!.token}`, "Content-Type": "application/json" };
+
+    const again = await fetch(`${API}/devices`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ pushToken: "ExponentPushToken[e2e-sintetico-dotnet]", platform: "android" }),
+    });
+    expect(again.status).toBe(200);
+    // A resposta não devolve o token.
+    expect(JSON.stringify(await again.json())).not.toContain("e2e-sintetico");
+
+    const invalid = await fetch(`${API}/devices`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ pushToken: "qualquer-coisa", platform: "android" }),
+    });
+    expect(invalid.status).toBe(400);
   });
 
-  it("logout não quebra mesmo sem a rota de remoção", async () => {
+  it("logout remove o aparelho no servidor", async () => {
+    const session = await getAuthSession();
     await expect(unregisterPushDevice()).resolves.toBeUndefined();
+    expect(await getPushRegistration()).toBeNull();
+
+    // Já removido: uma segunda remoção não encontra o aparelho.
+    const token = encodeURIComponent("ExponentPushToken[e2e-sintetico-dotnet]");
+    const second = await fetch(`${API}/devices/${token}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${session!.token}` },
+    });
+    expect(second.status).toBe(404);
   });
 });

@@ -15,6 +15,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 
 import { apiFetch } from "../../../services/api";
+import { canonicalMachineStatus } from "../../../lib/machineStatus";
 import type { Plant, Sector, SectorPoint, Machine, MachineStatus, BBox } from "../../../types/blueprint";
 
 // ─── CONFIG ───────────────────────────────────────────────────────────────────
@@ -62,7 +63,9 @@ async function fetchSectors(plantId: string): Promise<Sector[]> {
 }
 
 async function fetchMachines(plantId: string): Promise<Machine[]> {
-  return apiFetch(`/machines/plant/${plantId}`);
+  const raw: Machine[] = await apiFetch(`/machines/plant/${plantId}`);
+  // "Ativo", "ATIVO", "Active"... viram "active"; desconhecido fica como veio.
+  return raw.map((m) => ({ ...m, status: canonicalMachineStatus(m.status) as MachineStatus }));
 }
 
 // ─── HELPERS ─────────────────────────────────────────────────────────────────
@@ -231,7 +234,14 @@ function MachineModal({
 
   return (
     <Modal transparent animationType="slide" visible={visible} onRequestClose={onClose}>
-      <TouchableOpacity style={s.overlay} activeOpacity={1} onPress={onClose}>
+      <View style={s.overlay}>
+        <TouchableOpacity
+          style={StyleSheet.absoluteFill}
+          activeOpacity={1}
+          onPress={onClose}
+          accessibilityRole="button"
+          accessibilityLabel="Fechar detalhes da máquina"
+        />
         <View style={s.sheet}>
           <View style={s.handle} />
 
@@ -268,7 +278,7 @@ function MachineModal({
             <Text style={s.closeBtnText}>Fechar</Text>
           </TouchableOpacity>
         </View>
-      </TouchableOpacity>
+      </View>
     </Modal>
   );
 }

@@ -355,8 +355,7 @@ export default function MachineMapScreen() {
         </View>
 
         <Text style={styles.subtitle}>
-          Veja onde estão as máquinas e a que distância você está de cada uma. Mapa
-          OpenStreetMap; distâncias em linha reta.
+          O mapa mostra as plantas e as máquinas com posição própria. As distâncias são estimadas em linha reta.
         </Text>
 
         {offlineSince && !loadingMachines ? (
@@ -416,7 +415,7 @@ export default function MachineMapScreen() {
           <View style={styles.infoBox}>
             <Ionicons name="navigate" size={16} color="#2563EB" />
             <Text style={styles.infoText}>
-              Mais próxima: {nearest.name} a {formatDistance(nearest.distanceMeters ?? 0)}.
+              Mais próxima entre as localizadas: {nearest.name} a cerca de {formatDistance(nearest.distanceMeters)}.
             </Text>
           </View>
         ) : null}
@@ -431,46 +430,64 @@ export default function MachineMapScreen() {
               const chip = SOURCE_CHIP[machine.source];
               const status = machine.status ?? "";
               return (
-                <TouchableOpacity
+                <View
                   key={`${machine.source}:${machine.id}`}
                   style={styles.machineRow}
-                  onPress={() => focusOn(machine)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Centralizar ${machine.name} no mapa`}
                 >
-                  <View
-                    style={[
-                      styles.statusDot,
-                      { backgroundColor: STATUS_COLOR[status] ?? MAP_COLORS.machine },
-                    ]}
-                  />
-                  <View style={styles.flex}>
-                    <Text style={styles.machineName}>{machine.name}</Text>
-                    <Text style={styles.muted}>
-                      {[STATUS_LABEL[status] ?? "Status desconhecido", machine.plantName]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </Text>
-                    <View style={styles.chipRow}>
-                      <Text style={[styles.chip, { color: chip.color, backgroundColor: `${chip.color}14` }]}>
-                        {chip.text}
+                  <TouchableOpacity
+                    style={styles.machineFocus}
+                    onPress={() => focusOn(machine)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Centralizar ${machine.name} no mapa`}
+                  >
+                    <View
+                      style={[
+                        styles.statusDot,
+                        { backgroundColor: STATUS_COLOR[status] ?? MAP_COLORS.machine },
+                      ]}
+                    />
+                    <View style={styles.flex}>
+                      <Text style={styles.machineName}>{machine.name}</Text>
+                      <Text style={styles.muted}>
+                        {[STATUS_LABEL[status] ?? "Status desconhecido", machine.plantName]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </Text>
-                      {machine.source === "device" ? (
-                        <TouchableOpacity
-                          onPress={() => void unpin(machine)}
-                          disabled={busyMachineId === machine.id}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Remover posição de ${machine.name}`}
-                        >
-                          <Text style={styles.link}>Remover posição</Text>
-                        </TouchableOpacity>
-                      ) : null}
+                      <View style={styles.chipRow}>
+                        <Text style={[styles.chip, { color: chip.color, backgroundColor: `${chip.color}14` }]}>
+                          {chip.text}
+                        </Text>
+                      </View>
                     </View>
-                  </View>
+                  </TouchableOpacity>
                   <View style={styles.distanceBox}>
                     <Text style={styles.distance}>
-                      {machine.distanceMeters !== null ? formatDistance(machine.distanceMeters) : "—"}
+                      {machine.distanceMeters !== null
+                        ? `≈ ${formatDistance(machine.distanceMeters)}`
+                        : machine.source === "plant"
+                          ? "Só posição da planta"
+                          : here ? "GPS impreciso" : "—"}
                     </Text>
+                    {machine.source === "plant" ? (
+                      <TouchableOpacity
+                        onPress={() => void pinHere(machine)}
+                        disabled={busyMachineId === machine.id || locating}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Fixar posição de ${machine.name} onde estou`}
+                      >
+                        <Text style={styles.link}>Fixar aqui</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    {machine.source === "device" ? (
+                      <TouchableOpacity
+                        onPress={() => void unpin(machine)}
+                        disabled={busyMachineId === machine.id}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remover posição de ${machine.name}`}
+                      >
+                        <Text style={styles.link}>Remover posição</Text>
+                      </TouchableOpacity>
+                    ) : null}
                     {machine.sectorId ? (
                       <TouchableOpacity
                         onPress={() =>
@@ -491,7 +508,7 @@ export default function MachineMapScreen() {
                       </TouchableOpacity>
                     ) : null}
                   </View>
-                </TouchableOpacity>
+                </View>
               );
             })}
           </View>
@@ -667,6 +684,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   statusDot: { width: 12, height: 12, borderRadius: 6 },
+  machineFocus: { flex: 1, flexDirection: "row", alignItems: "center", gap: 12 },
   machineName: { fontSize: 14, fontWeight: "700", color: "#111827" },
   chipRow: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 6 },
   chip: {

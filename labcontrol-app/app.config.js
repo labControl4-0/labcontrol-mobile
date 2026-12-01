@@ -20,9 +20,16 @@ function resolveGoogleServicesFile(env = process.env) {
 function buildConfig(config, env = process.env) {
   const googleServicesFile = resolveGoogleServicesFile(env);
   const projectId = env.EAS_PROJECT_ID || config.extra?.eas?.projectId;
+  const allowLocalHttp =
+    ["development", "preview"].includes(env.EAS_BUILD_PROFILE) &&
+    /^http:\/\//i.test(env.EXPO_PUBLIC_API_URL || "");
 
   return {
     ...config,
+    plugins: [
+      ...(config.plugins || []),
+      ["expo-build-properties", { android: { usesCleartextTraffic: allowLocalHttp } }],
+    ],
     android: {
       ...config.android,
       ...(googleServicesFile ? { googleServicesFile } : {}),

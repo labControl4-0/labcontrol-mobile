@@ -17,6 +17,7 @@ import {
   getPlantsCached,
   getSectorsByPlantCached,
 } from "../../../services/catalogService";
+import { normalizeMachineStatus } from "../../../lib/machineStatus";
 import { OfflineBanner } from "../../components/OfflineBanner";
 import { PendingOccurrencesButton } from "../../components/PendingOccurrencesButton";
 
@@ -68,9 +69,10 @@ function MachineCard({
   machine: Machine;
   onPress: () => void;
 }) {
-  const status = machine.status;
-  const color = STATUS_COLOR[status] ?? "#9CA3AF";
-  const label = STATUS_LABEL[status] ?? "Desconhecido";
+  // "Ativo", "ATIVO", "Active"... viram "active".
+  const status = normalizeMachineStatus(machine.status);
+  const color = status ? STATUS_COLOR[status] : "#9CA3AF";
+  const label = status ? STATUS_LABEL[status] : machine.status || "Desconhecido";
 
   return (
     <TouchableOpacity

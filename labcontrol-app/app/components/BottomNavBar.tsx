@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 const BOTTOM_GAP = 16;
 
 interface BottomNavBarProps {
-  activeTab?: "dashboard" | "devices" | "labs" | "chat" | "notifications" | "profile";
+  activeTab?: "dashboard" | "devices" | "labs" | "notifications" | "profile";
 }
 
 export function BottomNavBar({ activeTab = "dashboard" }: BottomNavBarProps) {
@@ -21,7 +21,6 @@ export function BottomNavBar({ activeTab = "dashboard" }: BottomNavBarProps) {
     { id: "dashboard", icon: "grid", route: "/Dashboard" },
     { id: "devices", icon: "map-outline", route: "/Devices" },
     { id: "labs", icon: "flash-outline", route: "/Labs" },
-    { id: "chat", icon: "chatbubble-ellipses-outline", route: "/Chat" },
     { id: "notifications", icon: "notifications-outline", route: "/Notifications" },
     { id: "profile", icon: "person-outline", route: "/UserProfileSettings" },
   ];

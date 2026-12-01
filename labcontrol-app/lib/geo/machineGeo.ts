@@ -11,6 +11,7 @@
 //
 // A coordenada é do EQUIPAMENTO ou da PLANTA. A posição do técnico ao
 // registrar uma ocorrência é outro dado e fica na própria ocorrência.
+import { canonicalMachineStatus } from "../machineStatus";
 import { haversineDistanceMeters, isValidCoordinates, type Coordinates } from "./distance";
 
 export type LocationSource = "device" | "plant";
@@ -28,7 +29,7 @@ export type GeoMachine = Coordinates & {
 };
 
 export type LocatedMachine = GeoMachine & {
-  /** Distância em linha reta até o usuário, ou null sem posição atual. */
+  /** Distância estimada até a máquina. A posição da planta não dá essa medida. */
   distanceMeters: number | null;
 };
 
@@ -114,6 +115,8 @@ function byDistanceThenName(
   a: { name: string; distanceMeters: number | null },
   b: { name: string; distanceMeters: number | null }
 ) {
+  if (a.distanceMeters === null && b.distanceMeters !== null) return 1;
+  if (b.distanceMeters === null && a.distanceMeters !== null) return -1;
   if (a.distanceMeters !== null && b.distanceMeters !== null && a.distanceMeters !== b.distanceMeters) {
     return a.distanceMeters - b.distanceMeters;
   }
@@ -124,7 +127,7 @@ export function buildMachineGeoView(input: {
   plants: CatalogPlant[];
   machines: CatalogMachine[];
   pinned: PinnedLocation[];
-  here: Coordinates | null;
+  here: (Coordinates & { accuracy?: number | null }) | null;
 }): MachineGeoView {
   const distance = (c: Coordinates) => (input.here ? haversineDistanceMeters(input.here, c) : null);
   const pinnedById = new Map(input.pinned.map((p) => [p.machineId, p]));
@@ -160,7 +163,7 @@ export function buildMachineGeoView(input: {
       id: machine.id,
       name: displayName(machine),
       model: machine.model ?? null,
-      status: machine.status ?? null,
+      status: canonicalMachineStatus(machine.status),
       plantId: machine.plantId ?? null,
       plantName: plant?.name ?? null,
       sectorId: machine.sectorId ?? null,
@@ -169,12 +172,15 @@ export function buildMachineGeoView(input: {
     const pinned = pinnedById.get(machine.id);
     if (pinned && isValidCoordinates(pinned)) {
       const coords = { latitude: pinned.latitude, longitude: pinned.longitude };
-      located.push({ ...base, ...coords, accuracy: pinned.accuracy, source: "device", distanceMeters: distance(coords) });
+      const measured = distance(coords);
+      const uncertainty = (input.here?.accuracy ?? 0) + (pinned.accuracy ?? 0);
+      const distanceMeters = measured !== null && measured >= uncertainty ? measured : null;
+      located.push({ ...base, ...coords, accuracy: pinned.accuracy, source: "device", distanceMeters });
       continue;
     }
 
     if (plant?.coords) {
-      located.push({ ...base, ...plant.coords, accuracy: null, source: "plant", distanceMeters: distance(plant.coords) });
+      located.push({ ...base, ...plant.coords, accuracy: null, source: "plant", distanceMeters: null });
       continue;
     }
 
@@ -190,7 +196,7 @@ export function buildMachineGeoView(input: {
 }
 
 /** Máquina mais próxima do usuário, se houver posição atual. */
-export function nearestMachine(view: MachineGeoView): LocatedMachine | null {
+export function nearestMachine(view: MachineGeoView): (LocatedMachine & { distanceMeters: number }) | null {
   const first = view.located[0];
-  return first && first.distanceMeters !== null ? first : null;
+  return first && first.distanceMeters !== null ? { ...first, distanceMeters: first.distanceMeters } : null;
 }

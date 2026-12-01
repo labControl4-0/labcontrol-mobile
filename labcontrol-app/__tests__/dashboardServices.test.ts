@@ -35,7 +35,7 @@ describe("getDashboardData", () => {
             { id: 2, machineId: "machine-1", name: "vibration", value: 3.2, timestamp: "2026-11-29T10:00:00Z" },
             // Mais recente: é esta que vale.
             { id: 3, machineId: "machine-1", name: "temperature", value: 24, timestamp: "2026-11-29T11:00:00Z" },
-            { id: 4, machineId: "machine-1", name: "energy", value: 100, timestamp: "2026-11-29T11:00:00Z" },
+            { id: 4, machineId: "machine-1", name: "EnergyUsage", value: 100, timestamp: "2026-11-29T11:00:00Z" },
           ];
         case "/machine-metrics/machine/machine-2":
           return [
