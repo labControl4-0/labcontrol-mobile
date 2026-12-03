@@ -16,7 +16,7 @@
       "distribution": "internal",
       "environment": "preview",
       "env": {
-        "EXPO_PUBLIC_API_URL": "http://52.90.172.83/api",
+        "EXPO_PUBLIC_API_URL": "http://32.199.125.14/api",
         "EXPO_PUBLIC_API_TIMEOUT_MS": "15000"
       },
       "android": {
